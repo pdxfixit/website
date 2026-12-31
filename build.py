@@ -8,7 +8,7 @@ hash, so both files are written in the same run and cannot drift apart.
 
     python3 build.py               # build into public/, then lint the result
     python3 build.py --out DIR     # build a preview into DIR; public/ is untouched
-    python3 build.py --check       # lint the current public/ without rebuilding
+    python3 build.py --check       # lint the current public/ and refuse one src/ would not build (offline)
     python3 build.py --stamp SHA   # set the hem's build stamp in public/ to SHA (the deploy runs this)
 
 Stdlib only. Fetches the font subset from Google Fonts at build time and fails
@@ -160,6 +160,10 @@ def git(*args):
         fail(f"git {' '.join(args)} failed: {getattr(e, 'stderr', '') or e}")
 
 
+def stamp_values(short):
+    return {"__BUILD_SHA__": short, "__BUILD_URL__": f"{REPO}/commit/{short}", "__BUILD_NOTE__": f"Built from {short}"}
+
+
 def build_stamp(sha=None):
     """The hem's build stamp. A build names HEAD, which is the commit before the one that ships the
     page, since a commit can't hold its own hash; the deploy then restamps public/ with the pushed
@@ -167,8 +171,7 @@ def build_stamp(sha=None):
     sha = sha or git("rev-parse", "HEAD")
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         fail(f"{sha!r} is not a commit hash")
-    short = sha[:7]
-    return {"__BUILD_SHA__": short, "__BUILD_URL__": f"{REPO}/commit/{short}", "__BUILD_NOTE__": f"Built from {short}"}
+    return stamp_values(sha[:7])
 
 
 STAMP = r'<a class="sha" href="[^"]*" title="[^"]*">[^<]*</a>'
@@ -235,21 +238,46 @@ def lint(page, headers):
     return errs
 
 
-def build(out=PUBLIC):
-    src = (SRC / "index.html").read_text()
-    for placeholder, value in build_stamp().items():
+def fill(src, values):
+    for placeholder, value in values.items():
         src = src.replace(placeholder, value)
+    return src
+
+
+def render(src, face):
+    """The page from a stamped source and its @font-face rule."""
+    page = (src.replace("__CONTACT__", CONTACT_ENC)
+               .replace("__LOGO_ART__", data_uri(SRC / "logo-art.webp", "image/webp"))
+               .replace("__FAVICON__", data_uri(SRC / "favicon.ico", "image/x-icon"))
+               .replace("<style>\n", f"<style>\n{face}\n", 1))
+    return page.replace("<!doctype html>\n",
+                        "<!doctype html>\n<!-- Built by build.py from src/index.html. Edit the source, then rebuild. -->\n", 1)
+
+
+def stale_errors(page, headers):
+    """Problems if public/ is not what src/ builds. Offline: the font and the build stamp are the two parts that don't
+    come from src/, so they are taken from the built page and everything else is rendered again and compared."""
+    face = re.search(r"<style>\n(@font-face \{[^\n]*\})\n", page)
+    sha = re.search(r'<a class="sha" [^>]*>([0-9a-f]{7})</a>', page)
+    if not face or not sha:
+        return ["public/index.html has no built font or build stamp: run python3 build.py"]
+    want = render(fill((SRC / "index.html").read_text(), stamp_values(sha.group(1))), face.group(1))
+    errs = []
+    if page != want:
+        errs.append("public/index.html is not what src/ builds: run python3 build.py and commit public/")
+    if headers != HEADERS.format(csp=csp_for(want)):
+        errs.append("public/_headers is not what build.py makes: run python3 build.py and commit public/")
+    return errs
+
+
+def build(out=PUBLIC):
+    src = fill((SRC / "index.html").read_text(), build_stamp())
     errs = phrase_errors(src)
     if errs:
         fail("phrase list:\n  - " + "\n  - ".join(errs))
     chars = charset(src)
     face, font_bytes = font_face(chars)
-    page = (src.replace("__CONTACT__", CONTACT_ENC)
-               .replace("__LOGO_ART__", data_uri(SRC / "logo-art.webp", "image/webp"))
-               .replace("__FAVICON__", data_uri(SRC / "favicon.ico", "image/x-icon"))
-               .replace("<style>\n", f"<style>\n{face}\n", 1))
-    page = page.replace("<!doctype html>\n",
-                        "<!doctype html>\n<!-- Built by build.py from src/index.html. Edit the source, then rebuild. -->\n", 1)
+    page = render(src, face)
     headers = HEADERS.format(csp=csp_for(page))
     errs = lint(page, headers)
     if errs:
@@ -267,7 +295,7 @@ def build(out=PUBLIC):
 def check():
     page = (PUBLIC / "index.html").read_text()
     headers = (PUBLIC / "_headers").read_text() if (PUBLIC / "_headers").exists() else ""
-    errs = lint(page, headers)
+    errs = lint(page, headers) + stale_errors(page, headers)
     sec = PUBLIC / ".well-known" / "security.txt"
     if not sec.exists() or sec.read_text() != SECURITY_TXT:
         errs.append("public/.well-known/security.txt is not what build.py makes: run python3 build.py")
