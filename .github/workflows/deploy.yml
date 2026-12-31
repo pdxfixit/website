@@ -1,4 +1,5 @@
-# Deploys https://pdxfixit.com (and www) on every push to master (Ben,
+# Deploys https://pdxfixit.com (and www) on a push to master, except one that
+# touches only the files in paths-ignore below (Ben,
 # 2026-10-15: autodeploy like noodlepads), with this repo's own Cloudflare token
 # (Workers Scripts: Edit; pdxfixit.com: Workers Routes: Edit, DNS: Edit, Zone:
 # Read). No agent holds a token. Steps: build.py --check (public/ is a clean,
@@ -11,6 +12,13 @@ name: deploy
 on:
   push:
     branches: [master]
+    # Pushes that touch only these don't deploy: none of them ships or takes part in the deploy.
+    # A path not listed deploys, so a new file is never missed.
+    paths-ignore:
+      - AGENTS.md
+      - .gitignore
+      - justfile
+      - land.conf
   workflow_dispatch:
 permissions:
   contents: read
